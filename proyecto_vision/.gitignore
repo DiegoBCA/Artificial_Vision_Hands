@@ -3,8 +3,15 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .DS_Store
+*.code-workspace
 salidas/
 datos/dexycb/*
 !datos/dexycb/.gitkeep
+datos/videos_propios/*.mp4
+datos/videos_propios/*.mov
+datos/videos_propios/*.avi
 modelos/*.task
 !modelos/.gitkeep
+reporte.ieee.pdf
+presentacion.html
+presentacion.pdf

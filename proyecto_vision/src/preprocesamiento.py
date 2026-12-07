@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 
 MODOS_PREPROC = ("ninguno", "global", "condicional")
-UMBRAL_BRILLO_L = 85.0
-UMBRAL_NITIDEZ_LAPLACIANO = 60.0
+UMBRAL_BRILLO_L = 48.0
+UMBRAL_NITIDEZ_LAPLACIANO = 35.0
 GAMMA_MIN = 0.45
 GAMMA_MAX = 0.85
 
@@ -61,6 +61,16 @@ def aplicar_unsharp_mask(
     return cv2.addWeighted(frame_bgr, 1.0 + peso, suave, -peso, 0)
 
 
+def mejorar_para_rescate(frame: np.ndarray, es_rgb: bool = False) -> np.ndarray:
+    """Aplica gamma adaptativa + CLAHE en canal L + unsharp masking suave para rescate."""
+    frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR) if es_rgb else frame
+    brillo, lab = medir_brillo_lab(frame_bgr)
+    gamma = calcular_gamma_adaptativo(brillo)
+    realzado_bgr = aplicar_realce_canal_l(lab, gamma=gamma)
+    mejorado_bgr = aplicar_unsharp_mask(realzado_bgr)
+    return cv2.cvtColor(mejorado_bgr, cv2.COLOR_BGR2RGB) if es_rgb else mejorado_bgr
+
+
 def preprocesar_cuadro(
     frame_bgr: np.ndarray,
     modo: str = "condicional",
@@ -71,31 +81,21 @@ def preprocesar_cuadro(
 
     - ``ninguno``: devuelve el cuadro sin cambios.
     - ``global``: aplica CLAHE en canal L y unsharp masking a todos los cuadros.
-    - ``condicional``: aplica gamma adaptativo + CLAHE en canal L solo si el brillo
-      medio L < 85, y unsharp masking solo si la varianza del Laplaciano < 60.
+    - ``condicional``: devuelve el cuadro original intacto para el detector
+      principal (``RunningMode.VIDEO``); el realce adaptativo
+      (``mejorar_para_rescate``) se aplica de forma estrictamente aditiva solo
+      cuando el detector principal falla.
     """
+    _ = (umbral_brillo, umbral_nitidez)
     if modo not in MODOS_PREPROC:
         raise ValueError(
             f"Modo de preprocesamiento inválido: '{modo}'. "
             f"Opciones válidas: {MODOS_PREPROC}."
         )
 
-    if modo == "ninguno":
+    if modo in ("ninguno", "condicional"):
         return frame_bgr
 
-    if modo == "global":
-        _, lab = medir_brillo_lab(frame_bgr)
-        realzado = aplicar_realce_canal_l(lab, gamma=None)
-        return aplicar_unsharp_mask(realzado)
-
-    brillo, lab = medir_brillo_lab(frame_bgr)
-    resultado = frame_bgr
-    if brillo < umbral_brillo:
-        gamma = calcular_gamma_adaptativo(brillo)
-        resultado = aplicar_realce_canal_l(lab, gamma=gamma)
-
-    nitidez = medir_nitidez_laplaciano(resultado)
-    if nitidez < umbral_nitidez:
-        resultado = aplicar_unsharp_mask(resultado)
-
-    return resultado
+    _, lab = medir_brillo_lab(frame_bgr)
+    realzado = aplicar_realce_canal_l(lab, gamma=None)
+    return aplicar_unsharp_mask(realzado)

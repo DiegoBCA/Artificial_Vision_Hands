@@ -1,85 +1,95 @@
-# Proyecto de Visión Artificial: Seguimiento de Manos y Eventos en CPU
+# Proyecto Final de Visión Artificial: Seguimiento de Manos y Detección de Eventos en CPU
 
-Proyecto limpio en Python diseñado para ejecutarse **100% en CPU** utilizando la API moderna de **MediaPipe Tasks** (`HandLandmarker`), orientado a mejorar el seguimiento 2D de manos y detectar eventos de agarre (`agarrar`) y suelta (`soltar`).
+Sistema reproducible en Python diseñado para ejecutarse **100% en CPU** con **MediaPipe Tasks** (`HandLandmarker`), orientado a mejorar el seguimiento 2D de 21 puntos de la mano (**Objetivo 1**: tasa de detección, PCK@10 px y estabilidad temporal) y detectar eventos de agarre (`agarrar`) y suelta (`soltar`) mediante descriptores geométricos invariantes a escala y lógica difusa (**Objetivo 2**).
 
-## Estructura del proyecto
+## Requisitos
 
-```text
-proyecto_vision/
-├── correr.py
-├── src/
-│   ├── __init__.py
-│   ├── io_video.py
-│   ├── preprocesamiento.py
-│   ├── seguimiento.py
-│   └── eventos.py
-├── modelos/
-│   └── hand_landmarker.task
-├── scripts/
-│   ├── leer_dexycb.py
-│   ├── correr_ablaciones.py
-│   └── video_lado_a_lado.py
-├── datos/
-│   └── dexycb/
-├── requirements.txt
-├── .gitignore
-└── LEEME.md
-```
+- **Python 3.11** (CPU; no requiere GPU ni compilación nativa).
+- Dependencias declaradas en `requirements.txt` (`opencv-python`, `mediapipe`, `numpy`, `scipy`, `scikit-learn`, `pandas`, `matplotlib`, `pyyaml`).
+- Modelo local incluido en `modelos/hand_landmarker.task` (sin descargas de internet durante la ejecución).
 
-## Instalación (CPU, Python 3.11)
+## Instalación en entorno virtual
 
-1. Crear y activar el entorno virtual:
+Desde la carpeta `proyecto_vision/`:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-```
-
-2. Instalar las dependencias de CPU:
-
-```bash
 pip install -r requirements.txt
 ```
 
-3. Verificar el modelo oficial en `modelos/hand_landmarker.task`:
+## Ejecución principal (`correr.py`)
+
+El programa acepta indistintamente un archivo de video (`.mp4`, `.mov`, `.avi`) o una carpeta con secuencia de imágenes (por ejemplo, una cámara de DexYCB con `color_000000.jpg, ...`):
 
 ```bash
-curl -fSL "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" -o modelos/hand_landmarker.task
+python correr.py --entrada <video o carpeta> --salida <carpeta>
 ```
 
-## Uso principal (`correr.py`)
-
-Ejecutar sobre un archivo de video (`.mp4`, `.mov`, `.avi`):
+Ejemplos:
 
 ```bash
-python correr.py --entrada ruta/al/video.mp4 --salida salidas/mi_prueba
-```
+# Sobre un video propio
+python correr.py --entrada datos/videos_propios/1_normal.mp4 --salida salidas/ejemplo_video
 
-Ejecutar sobre una carpeta de imágenes de DexYCB (filtra automáticamente `color_*.jpg` / `.png` en orden numérico):
-
-```bash
-python correr.py --entrada datos/dexycb/20200709-subject-01/<secuencia>/<camara> --salida salidas/dexycb_base
+# Sobre una secuencia-cámara de DexYCB
+python correr.py --entrada datos/dexycb/20200709-subject-01/20200709_141754/836212060125 --salida salidas/ejemplo_dexycb
 ```
 
 ### Banderas opcionales para ablaciones
 
-- `--modo-base`: desactiva preprocesamiento, ROI y suavizado.
+- `--modo-base`: ejecuta MediaPipe estándar sin preprocesamiento, ROI, rescate, tracking LK ni suavizado, usando el detector sencillo de eventos.
 - `--preproc {ninguno,global,condicional}` (por defecto: `condicional`).
-- `--sin-roi`: desactiva el uso de ROI adaptativo.
-- `--sin-tracking`: cambia de `RunningMode.VIDEO` a `RunningMode.IMAGE`.
-- `--suavizado {ninguno,causal,savgol}` (por defecto: `savgol`).
+- `--sin-roi`: desactiva el recorte ROI 1:1 y el rescate por segmentación de piel YCrCb + morfología.
+- `--sin-tracking`: desactiva el relleno de huecos cortos por flujo óptico Lucas-Kanade + Kalman.
+- `--suavizado {ninguno,causal,savgol}` (por defecto: `savgol`, ventana 5, orden 2).
+- `--eventos {difuso,simple}` (por defecto: `difuso`).
 
-## Formato de salidas
+## Formato de archivos de salida
 
-En la carpeta indicada por `--salida` se generan:
+En la carpeta indicada por `--salida` se generan dos archivos CSV (índices de cuadro en **base 0**):
 
-- `puntos.csv`: encabezado exacto `cuadro,x0,y0,x1,y1,...,x20,y20` (43 columnas, coordenadas en píxeles). Si no se detecta mano en un cuadro, se escriben 42 celdas vacías después de `cuadro,`.
-- `eventos.csv`: encabezado exacto `cuadro,evento`, donde `evento` toma valores `agarrar` o `soltar`.
+- **`puntos.csv`**: encabezado exacto `cuadro,x0,y0,x1,y1,...,x20,y20` (**43 columnas**, coordenadas en píxeles de los 21 landmarks). En cuadros sin detección de mano se escriben 42 celdas vacías después de `cuadro,`.
+- **`eventos.csv`**: encabezado exacto `cuadro,evento`, ordenado cronológicamente, donde `evento` toma los valores `agarrar` o `soltar`.
 
-## Lectura de secuencias DexYCB (`scripts/leer_dexycb.py`)
+## Cómo reproducir la evaluación y ablaciones
 
-Permite inspeccionar los archivos `labels_*.npz` únicamente con `numpy.load()` (sin `dex-ycb-toolkit` ni `manopth`), extrayendo `joint_2d` `(1, 21, 2)` y `pose_y` `(num_obj, 3, 4)` para detectar el cuadro donde el objeto objetivo comienza a moverse:
+1. **Ablación de 7 configuraciones en DexYCB** (genera `resultados_ablacion.csv`, `tabla_ablacion_ieee.tex` y `grafica_ablacion.png` en `salidas/ablacion/`):
 
 ```bash
-python scripts/leer_dexycb.py --carpeta datos/dexycb/20200709-subject-01/<secuencia>/<camara>
+python scripts/correr_ablaciones.py \
+    --modo dexycb \
+    --evaluador /ruta/a/evaluador_proyecto/evaluar.py \
+    --datos datos/dexycb \
+    --sujeto 20200709-subject-01 \
+    --secuencias 10 \
+    --omitir-existentes
+```
+
+2. **Evaluación en los 3 videos propios** (genera `resultados_propios.csv` y `tabla_propios_ieee.tex` en `salidas/propios/`):
+
+```bash
+python scripts/correr_ablaciones.py \
+    --modo propios \
+    --evaluador /ruta/a/evaluador_proyecto/evaluar.py \
+    --datos datos/videos_propios
+```
+
+3. **Video comparativo lado a lado y capturas de rescates/fallas**:
+
+```bash
+python scripts/video_lado_a_lado.py \
+    --video datos/videos_propios/2_poca_luz.mp4 \
+    --base-dir salidas/propios/2_poca_luz/base \
+    --sistema-dir salidas/propios/2_poca_luz/sistema \
+    --gt-eventos datos/videos_propios/2_poca_luz_gt.csv \
+    --salida-video salidas/video_comparativo/2_poca_luz_lado_a_lado.mp4 \
+    --salida-fallas salidas/video_comparativo/capturas_2_poca_luz
+```
+
+4. **Verificación automática de entrega y empaquetado `.zip`**:
+
+```bash
+python scripts/verificar_entrega.py
+python scripts/empaquetar_zip.py
 ```

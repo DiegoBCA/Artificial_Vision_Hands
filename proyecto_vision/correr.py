@@ -130,6 +130,7 @@ def ejecutar(args: argparse.Namespace) -> None:
             modo_base=bool(cfg["modo_base"]),
             usar_tracking=bool(cfg["usar_tracking"]),
             usar_roi=bool(cfg["usar_roi"]),
+            usar_preproc_rescate=(str(cfg["preproc"]) == "condicional"),
             suavizado=str(cfg["suavizado"]),
             base_video_mode=bool(cfg["base_video_mode"]),
         ) as seguimiento,

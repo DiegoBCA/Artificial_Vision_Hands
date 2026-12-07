@@ -12,6 +12,8 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 from scipy.signal import savgol_filter
 
+from src.preprocesamiento import mejorar_para_rescate
+
 NUM_LANDMARKS = 21
 MODOS_SUAVIZADO = ("ninguno", "causal", "savgol")
 TAM_ROI_ENTRADA = 320
@@ -253,9 +255,8 @@ def suavizar_trayectoria(
 
         if modo == "savgol":
             if longitud >= 5:
-                ventana = 7 if longitud >= 7 else 5
                 suavizado = savgol_filter(
-                    segmento, window_length=ventana, polyorder=2, axis=0
+                    segmento, window_length=5, polyorder=2, axis=0
                 )
                 for offset in range(longitud):
                     salida[idx + offset] = suavizado[offset]
@@ -284,6 +285,7 @@ class SeguimientoManos:
         modo_base: bool = False,
         usar_tracking: bool = True,
         usar_roi: bool = True,
+        usar_preproc_rescate: bool = False,
         suavizado: str = "savgol",
         base_video_mode: bool = True,
         num_manos: int = 2,
@@ -306,6 +308,7 @@ class SeguimientoManos:
         self.modo_base = bool(modo_base)
         self.usar_tracking = bool(usar_tracking) and not self.modo_base
         self.usar_roi = bool(usar_roi) and not self.modo_base
+        self.usar_preproc_rescate = bool(usar_preproc_rescate) and not self.modo_base
         self.suavizado = str(suavizado)
         self.base_video_mode = bool(base_video_mode)
         self._num_manos = int(num_manos)
@@ -317,14 +320,17 @@ class SeguimientoManos:
         self._kalman = KalmanCentroide()
         self.estadisticas: dict[str, int] = {
             "base": 0,
-            "roi": 0,
             "completo": 0,
+            "roi_refinado": 0,
+            "rescate_preproc": 0,
+            "roi": 0,
             "rescate": 0,
             "tracking_lk": 0,
             "perdidos": 0,
         }
 
         self._landmarker_base: Optional[vision.HandLandmarker] = None
+        self._landmarker_video: Optional[vision.HandLandmarker] = None
         self._landmarker_normal: Optional[vision.HandLandmarker] = None
         self._landmarker_rescate: Optional[vision.HandLandmarker] = None
 
@@ -341,12 +347,19 @@ class SeguimientoManos:
                 conf_track=conf_tracking,
             )
         else:
-            self._landmarker_normal = self._crear_landmarker(
-                running_mode=vision.RunningMode.IMAGE,
+            self._landmarker_video = self._crear_landmarker(
+                running_mode=vision.RunningMode.VIDEO,
                 conf_det=conf_deteccion,
                 conf_pres=conf_presencia,
                 conf_track=conf_tracking,
             )
+            if self.usar_roi or self.usar_preproc_rescate:
+                self._landmarker_normal = self._crear_landmarker(
+                    running_mode=vision.RunningMode.IMAGE,
+                    conf_det=conf_deteccion,
+                    conf_pres=conf_presencia,
+                    conf_track=conf_tracking,
+                )
             if self.usar_roi:
                 self._landmarker_rescate = self._crear_landmarker(
                     running_mode=vision.RunningMode.IMAGE,
@@ -391,7 +404,12 @@ class SeguimientoManos:
 
     def cerrar(self) -> None:
         """Libera todas las instancias nativas de HandLandmarker."""
-        for attr in ("_landmarker_base", "_landmarker_normal", "_landmarker_rescate"):
+        for attr in (
+            "_landmarker_base",
+            "_landmarker_video",
+            "_landmarker_normal",
+            "_landmarker_rescate",
+        ):
             instancia = getattr(self, attr, None)
             if instancia is not None:
                 instancia.close()
@@ -413,23 +431,46 @@ class SeguimientoManos:
         )
 
     @classmethod
-    def _extraer_landmarks_norm(cls, resultado) -> Optional[np.ndarray]:
-        """Extrae los 21 landmarks normalizados [0, 1] de la mano principal."""
+    def _extraer_landmarks_norm_y_score(
+        cls, resultado
+    ) -> tuple[Optional[np.ndarray], float]:
+        """Extrae los 21 landmarks normalizados [0, 1] y el score de la mano principal."""
         if not resultado.hand_landmarks:
-            return None
+            return None, 0.0
         indice_mano = cls._seleccionar_mano_principal(resultado)
         mano = resultado.hand_landmarks[indice_mano]
-        return np.array([[lm.x, lm.y] for lm in mano], dtype=np.float64)
+        score = 0.0
+        if (
+            resultado.handedness
+            and indice_mano < len(resultado.handedness)
+            and resultado.handedness[indice_mano]
+        ):
+            score = float(resultado.handedness[indice_mano][0].score)
+        return np.array([[lm.x, lm.y] for lm in mano], dtype=np.float64), score
+
+    @classmethod
+    def _extraer_landmarks_norm(cls, resultado) -> Optional[np.ndarray]:
+        """Extrae los 21 landmarks normalizados [0, 1] de la mano principal."""
+        lm_norm, _ = cls._extraer_landmarks_norm_y_score(resultado)
+        return lm_norm
+
+    @classmethod
+    def _inferir_imagen_con_score(
+        cls, landmarker: vision.HandLandmarker, imagen_bgr: np.ndarray
+    ) -> tuple[Optional[np.ndarray], float]:
+        """Ejecuta detección en RunningMode.IMAGE y devuelve landmarks normalizados y score."""
+        frame_rgb = np.ascontiguousarray(cv2.cvtColor(imagen_bgr, cv2.COLOR_BGR2RGB))
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+        resultado = landmarker.detect(mp_image)
+        return cls._extraer_landmarks_norm_y_score(resultado)
 
     @classmethod
     def _inferir_imagen(
         cls, landmarker: vision.HandLandmarker, imagen_bgr: np.ndarray
     ) -> Optional[np.ndarray]:
         """Ejecuta detección en RunningMode.IMAGE y devuelve landmarks normalizados."""
-        frame_rgb = np.ascontiguousarray(cv2.cvtColor(imagen_bgr, cv2.COLOR_BGR2RGB))
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
-        resultado = landmarker.detect(mp_image)
-        return cls._extraer_landmarks_norm(resultado)
+        lm_norm, _ = cls._inferir_imagen_con_score(landmarker, imagen_bgr)
+        return lm_norm
 
     @classmethod
     def _inferir_en_roi(
@@ -437,27 +478,50 @@ class SeguimientoManos:
         landmarker: vision.HandLandmarker,
         frame_bgr: np.ndarray,
         caja_roi: tuple[int, int, int, int],
-    ) -> Optional[np.ndarray]:
-        """Recorta la ROI, reescala a 320x320, infiere y proyecta a píxeles originales."""
+    ) -> tuple[Optional[np.ndarray], float]:
+        """Recorta la ROI con padding 1:1, reescala a 320x320, infiere y proyecta a píxeles."""
         x0, y0, x1, y1 = caja_roi
         ancho_roi = x1 - x0
         alto_roi = y1 - y0
         if ancho_roi <= 0 or alto_roi <= 0:
-            return None
+            return None, 0.0
 
         recorte = frame_bgr[y0:y1, x0:x1]
+        lado = max(ancho_roi, alto_roi)
+        pad_izq = (lado - ancho_roi) // 2
+        pad_der = lado - ancho_roi - pad_izq
+        pad_arr = (lado - alto_roi) // 2
+        pad_aba = lado - alto_roi - pad_arr
+
+        if pad_izq > 0 or pad_der > 0 or pad_arr > 0 or pad_aba > 0:
+            recorte_cuadrado = cv2.copyMakeBorder(
+                recorte,
+                pad_arr,
+                pad_aba,
+                pad_izq,
+                pad_der,
+                borderType=cv2.BORDER_CONSTANT,
+                value=(0, 0, 0),
+            )
+        else:
+            recorte_cuadrado = recorte
+
         interpolacion = (
-            cv2.INTER_CUBIC
-            if ancho_roi < TAM_ROI_ENTRADA or alto_roi < TAM_ROI_ENTRADA
-            else cv2.INTER_AREA
+            cv2.INTER_CUBIC if lado < TAM_ROI_ENTRADA else cv2.INTER_AREA
         )
         recorte_320 = cv2.resize(
-            recorte, (TAM_ROI_ENTRADA, TAM_ROI_ENTRADA), interpolation=interpolacion
+            recorte_cuadrado,
+            (TAM_ROI_ENTRADA, TAM_ROI_ENTRADA),
+            interpolation=interpolacion,
         )
-        lm_norm = cls._inferir_imagen(landmarker, recorte_320)
+        lm_norm, score = cls._inferir_imagen_con_score(landmarker, recorte_320)
         if lm_norm is None:
-            return None
-        return proyectar_landmarks_desde_roi(lm_norm, caja_roi)
+            return None, 0.0
+
+        puntos = np.empty((lm_norm.shape[0], 2), dtype=np.float64)
+        puntos[:, 0] = float(x0) + lm_norm[:, 0] * float(lado) - float(pad_izq)
+        puntos[:, 1] = float(y0) + lm_norm[:, 1] * float(lado) - float(pad_arr)
+        return puntos, score
 
     def _seguir_por_flujo_optico(
         self,
@@ -579,7 +643,7 @@ class SeguimientoManos:
         if self.modo_base:
             return self._detectar_modo_base(frame_bgr, cuadro=cuadro, fps=fps)
 
-        if self._landmarker_normal is None:
+        if self._landmarker_video is None:
             raise RuntimeError("SeguimientoManos ya fue cerrado.")
 
         alto, ancho = frame_bgr.shape[:2]
@@ -593,8 +657,74 @@ class SeguimientoManos:
         puntos: Optional[np.ndarray] = None
         fuente: Optional[str] = None
 
-        # 1. Recorte adaptativo de ROI si hay mano válida previa
-        if self.usar_roi and self._ultimos_puntos is not None:
+        # 1. Detector principal: RunningMode.VIDEO sobre cuadro completo preprocesado
+        frame_rgb = np.ascontiguousarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+        ts_calculado = int(round(cuadro * 1000.0 / max(fps, 1e-6)))
+        ts_ms = max(ts_calculado, self._ultimo_timestamp_ms + 1)
+        self._ultimo_timestamp_ms = ts_ms
+
+        res_video = self._landmarker_video.detect_for_video(mp_image, ts_ms)
+        lm_video, score_video = self._extraer_landmarks_norm_y_score(res_video)
+        if lm_video is not None:
+            pts_video = np.empty_like(lm_video, dtype=np.float64)
+            pts_video[:, 0] = lm_video[:, 0] * float(ancho)
+            pts_video[:, 1] = lm_video[:, 1] * float(alto)
+            puntos = pts_video
+            fuente = "completo"
+
+            # 2. Refinamiento por ROI 1:1 únicamente cuando la mano detectada es pequeña (< 95 px)
+            if self.usar_roi and self._landmarker_normal is not None:
+                lado_bb = max(
+                    float(np.max(pts_video[:, 0]) - np.min(pts_video[:, 0])),
+                    float(np.max(pts_video[:, 1]) - np.min(pts_video[:, 1])),
+                )
+                if lado_bb < 95.0:
+                    caja_ref = calcular_caja_roi(
+                        pts_video,
+                        ancho_img=ancho,
+                        alto_img=alto,
+                        factor_expansion=2.2,
+                        tam_min=128,
+                    )
+                    pts_ref, score_ref = self._inferir_en_roi(
+                        self._landmarker_normal, frame_bgr, caja_ref
+                    )
+                    if pts_ref is not None and score_ref > score_video:
+                        dist_centro = float(
+                            np.linalg.norm(
+                                np.mean(pts_ref, axis=0) - np.mean(pts_video, axis=0)
+                            )
+                        )
+                        if dist_centro < 20.0:
+                            puntos = pts_ref
+                            fuente = "roi_refinado"
+
+        # 3. Si RunningMode.VIDEO falló y --preproc es condicional, rescatar con imagen mejorada
+        frame_rescate = frame_bgr
+        if (
+            puntos is None
+            and self.usar_preproc_rescate
+            and self._landmarker_normal is not None
+        ):
+            frame_rescate = mejorar_para_rescate(frame_bgr, es_rgb=False)
+            lm_rescate, _ = self._inferir_imagen_con_score(
+                self._landmarker_normal, frame_rescate
+            )
+            if lm_rescate is not None:
+                pts_res = np.empty_like(lm_rescate, dtype=np.float64)
+                pts_res[:, 0] = lm_rescate[:, 0] * float(ancho)
+                pts_res[:, 1] = lm_rescate[:, 1] * float(alto)
+                puntos = pts_res
+                fuente = "rescate_preproc"
+
+        # 4. Rescate por ROI previa (1:1 en IMAGE) sobre imagen de rescate
+        if (
+            puntos is None
+            and self.usar_roi
+            and self._landmarker_normal is not None
+            and self._ultimos_puntos is not None
+        ):
             caja_roi = calcular_caja_roi(
                 self._ultimos_puntos,
                 ancho_img=ancho,
@@ -602,28 +732,20 @@ class SeguimientoManos:
                 factor_expansion=2.2,
                 tam_min=128,
             )
-            puntos = self._inferir_en_roi(
-                self._landmarker_normal, frame_bgr, caja_roi
+            pts_roi, _ = self._inferir_en_roi(
+                self._landmarker_normal, frame_rescate, caja_roi
             )
-            if puntos is not None:
+            if pts_roi is not None:
+                puntos = pts_roi
                 fuente = "roi"
 
-        # 2. Cuadro completo si no hubo ROI o falló el recorte
-        if puntos is None:
-            lm_norm = self._inferir_imagen(self._landmarker_normal, frame_bgr)
-            if lm_norm is not None:
-                puntos = np.empty_like(lm_norm, dtype=np.float64)
-                puntos[:, 0] = lm_norm[:, 0] * float(ancho)
-                puntos[:, 1] = lm_norm[:, 1] * float(alto)
-                fuente = "completo"
-
-        # 3. Rescate por segmentación de piel YCrCb + morfología + menor confianza
+        # 5. Rescate por segmentación de piel YCrCb + morfología + padding 1:1 + menor confianza
         if (
             puntos is None
             and self.usar_roi
             and self._landmarker_rescate is not None
         ):
-            bbox_piel = detectar_region_piel_ycrcb(frame_bgr, pos_predicha=pos_pred)
+            bbox_piel = detectar_region_piel_ycrcb(frame_rescate, pos_predicha=pos_pred)
             if bbox_piel is not None:
                 caja_rescate = calcular_caja_cuadrada_desde_bbox(
                     *bbox_piel,
@@ -632,8 +754,8 @@ class SeguimientoManos:
                     factor_expansion=1.8,
                     tam_min=128,
                 )
-                candidato = self._inferir_en_roi(
-                    self._landmarker_rescate, frame_bgr, caja_rescate
+                candidato, _ = self._inferir_en_roi(
+                    self._landmarker_rescate, frame_rescate, caja_rescate
                 )
                 if candidato is not None and validar_geometria_mano(
                     candidato,
@@ -654,7 +776,7 @@ class SeguimientoManos:
                 self._gris_prev = gris_actual
             return puntos
 
-        # 4. Seguimiento temporal por flujo óptico piramidal + Kalman (máx 5 cuadros)
+        # 5. Seguimiento temporal por flujo óptico piramidal + Kalman (máx 5 cuadros)
         if self.usar_tracking and gris_actual is not None:
             puntos_lk = self._seguir_por_flujo_optico(
                 gris_actual, pos_predicha=pos_pred, ancho=ancho, alto=alto
