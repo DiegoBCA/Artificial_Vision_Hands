@@ -2,6 +2,12 @@
 
 CPU-only 2D hand landmark tracking (21 keypoints) and grasp/release event detection built on **MediaPipe Tasks** (`HandLandmarker`), evaluated on DexYCB sequences and custom videos.
 
+## Tech Stack
+
+- **Core**: Python 3.11 (100% CPU), MediaPipe Tasks (`HandLandmarker`), OpenCV (`cv2`)
+- **Signal & Math**: NumPy, SciPy (`savgol_filter`), scikit-learn
+- **Evaluation & Utilities**: pandas, Matplotlib, PyYAML
+
 ## Pipeline Overview
 
 - **Conditional Preprocessing (`src/preprocesamiento.py`)**: CIELAB adaptive gamma (`[0.45, 0.85]`) + CLAHE on channel `L` when mean luminance `< 85`, and Laplacian-gated unsharp masking when sharpness `< 60`.
